@@ -329,6 +329,11 @@ def test_resolve_marketplaces_defaults_to_all():
 
     assert resolve_marketplaces(()) == list(MARKETPLACES)
     assert resolve_marketplaces(None) == list(MARKETPLACES)
+    assert "AU" in MARKETPLACES
+    assert "ES" in MARKETPLACES
+    assert "SG" in MARKETPLACES
+    assert "TR" in MARKETPLACES
+    assert len(MARKETPLACES) == 18
 
 
 def test_resolve_marketplaces_normalizes_and_dedupes():

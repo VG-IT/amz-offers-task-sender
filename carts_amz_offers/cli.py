@@ -55,6 +55,9 @@ MARKETPLACES = [
     "FR",
     "PL",
     "TR",
+    "AU",
+    "ES",
+    "SG",
 ]
 
 # Global phase order: all marketplaces finish cart before any ads, then catalog (PG).

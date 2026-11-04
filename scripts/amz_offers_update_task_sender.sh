@@ -27,7 +27,7 @@
 #   ./scripts/amz_offers_update_task_sender.sh -m US
 #   ./scripts/amz_offers_update_task_sender.sh -m US -m CA
 #   ./scripts/amz_offers_update_task_sender.sh -m US,CA,DE
-# (default: all 15 marketplaces)
+# (default: all marketplaces in carts_amz_offers.cli.MARKETPLACES, incl. TR/AU/ES/SG)
 
 set -euo pipefail
 
