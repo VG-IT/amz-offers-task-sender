@@ -204,6 +204,7 @@ uv run amz_offers_update_task_sender \
 | `-f`, `--force` | 忽略队列深度上限，强制入队 | `false` |
 | `-m`, `--marketplace` | 指定卖场（可重复，或逗号分隔，如 `-m US -m CA` / `-m US,CA`） | 全部 18 个卖场 |
 | `--min-fetch-age-days` | catalog tier 取价时效（天）：ES 中 offer 时间早于 `N` 天的 ASIN 重新入 catalog 子队列（priority 8），覆盖配置里的 `expire_hour`；`0` 表示回退到 `expire_hour` | `3` |
+| `--tiers` | 只跑指定 tier（可重复，`.cart` / `ads` / `catalog`）：如 `--tiers catalog` 只向 priority 8 入队，不下载 cart/ads 种子 | 全部三个 |
 
 只跑指定卖场示例：
 
@@ -228,6 +229,14 @@ Offer 是否仍有效由 ES 中 offer 时间与 TTL（小时）比较决定。**
 catalog tier 只把 **ES `lowest_offer_listings` 中 offer 时间早于阈值**（或**完全没有 offer 记录的新 ASIN**）的 ASIN 入队，其余跳过。
 
 阈值默认取 `--min-fetch-age-days 3`（= 72 小时），会覆盖配置里的 `expire_hour`；加 `--min-fetch-age-days 0` 则回到按卖场配置的 `expire_hour`。
+
+### 只跑 catalog（不清空后重填 cart/ads）
+
+```bash
+./scripts/amz_offers_update_task_sender.sh --tiers catalog --min-fetch-age-days 3
+```
+
+`--tiers catalog` 时不会下载 cart/ads 的 GCS 种子，但**仍会清空整个 `SpapiItemOffersUpdate_{MP}`（包括 `:3`/`:5`）** 和 `seen` 去重 SET。
 
 每个卖场开始前会先清空 `SpapiItemOffersUpdate_{MP}` 的全部 priority 子队列（cart `:3`、ads `:5`、catalog `:8` 等）和 `amz_offers_update:seen:{mp}`，所以每次运行都是「清空后按 3 天时效重新入队」。
 

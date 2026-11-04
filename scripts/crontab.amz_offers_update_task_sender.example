@@ -8,11 +8,12 @@
 #
 # Requires [amz.offer.filter.{mp}] with expire_hour / cart_expire_hour / ads_expire_hour
 # for every marketplace in carts_amz_offers.cli.MARKETPLACES (incl. TR, AU, ES, SG).
-# --min-fetch-age-days 3 pins the catalog (priority 8) tier to "last fetched > 3 days";
-# each marketplace's queue + seen ASIN set is cleared before its run.
+# --tiers catalog sends only to the catalog (priority 8) sub-queue; omit it to run
+# cart/ads too. --min-fetch-age-days 3 = "last price fetch older than 3 days".
+# Each marketplace's queue + seen ASIN set is cleared before its run.
 
 SHELL=/bin/bash
 PATH=/home/Admin/.local/bin:/usr/local/bin:/usr/bin:/bin
 HOME=/home/Admin
 
-45 */4 * * * /home/Admin/scripts/run_amz_offers_update_task_sender.sh --min-fetch-age-days 3 >> /data/logs/amz_offers_update_task_sender.log 2>&1
+45 */4 * * * /home/Admin/scripts/run_amz_offers_update_task_sender.sh --tiers catalog --min-fetch-age-days 3 >> /data/logs/amz_offers_update_task_sender.log 2>&1

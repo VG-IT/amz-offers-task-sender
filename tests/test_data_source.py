@@ -210,6 +210,40 @@ def test_cli_exposes_min_fetch_age_days_option():
     assert "3.0" in result.output
 
 
+def test_resolve_tiers_defaults_to_all_in_phase_order():
+    from carts_amz_offers.priority_tiers import (
+        ALL_TIERS,
+        TIER_ADS,
+        TIER_CART,
+        TIER_CATALOG,
+        resolve_tiers,
+    )
+
+    assert resolve_tiers(()) == [TIER_CART, TIER_ADS, TIER_CATALOG]
+    assert resolve_tiers(None) == list(ALL_TIERS)
+    assert resolve_tiers(("catalog", "cart")) == [TIER_CART, TIER_CATALOG]
+    assert resolve_tiers(("CATALOG",)) == [TIER_CATALOG]
+
+
+def test_resolve_tiers_rejects_unknown():
+    import pytest as _pytest
+
+    from carts_amz_offers.priority_tiers import resolve_tiers
+
+    with _pytest.raises(ValueError, match="Unknown tier"):
+        resolve_tiers(("bulk",))
+
+
+def test_load_marketplace_tier_ttls_requires_only_selected_tiers():
+    from carts_amz_offers.priority_tiers import TIER_CATALOG, load_marketplace_tier_ttls
+
+    config = {
+        "amz.offer.filter.us": {"expire_hour": "120"},
+    }
+
+    assert load_marketplace_tier_ttls(config, "US", [TIER_CATALOG]) == {TIER_CATALOG: 120}
+
+
 def test_clear_marketplace_offer_queue_deletes_priority_keys():
     from carts_amz_offers.sender import clear_marketplace_offer_queue
 

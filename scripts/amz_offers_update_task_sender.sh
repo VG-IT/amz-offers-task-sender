@@ -12,6 +12,9 @@
 # Catalog 3-day rule (default):
 #   ./scripts/amz_offers_update_task_sender.sh --min-fetch-age-days 3
 #
+# Catalog only (no cart/ads seeds, priority 8 only):
+#   ./scripts/amz_offers_update_task_sender.sh --tiers catalog --min-fetch-age-days 3
+#
 # Broker URL is passed via BROKER_URL env (not -b) so passwords with
 # shell metacharacters ($, `, ", \, !) are not re-interpreted by bash.
 # Use single quotes when exporting, or URL-encode special chars in the password.

@@ -10,8 +10,8 @@
 #     >> /data/logs/amz_offers_update_task_sender_tr.log 2>&1
 #
 # Extra CLI args after the optional marketplace are forwarded to the sender:
-#   run_amz_offers_update_task_sender.sh --min-fetch-age-days 3
-#   run_amz_offers_update_task_sender.sh TR --min-fetch-age-days 3
+#   run_amz_offers_update_task_sender.sh --tiers catalog --min-fetch-age-days 3
+#   run_amz_offers_update_task_sender.sh TR --tiers catalog --min-fetch-age-days 3
 #
 # Cron (every 4 hours, offset from repricer): 45 */4 * * *
 # If a previous run still holds the lock, exit 0.

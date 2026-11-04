@@ -8,6 +8,26 @@ TIER_CATALOG = "catalog"
 
 ALL_TIERS = (TIER_CART, TIER_ADS, TIER_CATALOG)
 
+
+def resolve_tiers(selected):
+    """Normalize ``--tiers`` selections; empty means every tier.
+
+    Always returns tiers in global phase order (cart -> ads -> catalog) so the
+    cross-tier Redis dedup keeps giving cart ASINs priority.
+    """
+    if not selected:
+        return list(ALL_TIERS)
+
+    wanted = {str(raw).strip().lower() for raw in selected}
+    unknown = wanted.difference(ALL_TIERS)
+    if unknown:
+        raise ValueError(
+            "Unknown tier(s): {}. Choose from: {}".format(
+                ", ".join(sorted(unknown)), ", ".join(ALL_TIERS)
+            )
+        )
+    return [tier for tier in ALL_TIERS if tier in wanted]
+
 # Redis Celery priority: lower number = higher priority (0 critical … 9 lowest).
 # cart=3 (between high=2 and normal=5), ads=5, catalog=8 (above bulk=9).
 PRIORITY_BY_TIER = {
@@ -56,7 +76,7 @@ def _require_int(section, key, section_name):
         ) from exc
 
 
-def load_marketplace_tier_ttls(config, marketplace):
+def load_marketplace_tier_ttls(config, marketplace, tiers=None):
     """Load per-tier TTL hours from [amz.offer.filter.{mp}].
 
     Required keys (no program defaults):
@@ -64,7 +84,11 @@ def load_marketplace_tier_ttls(config, marketplace):
       ads_expire_hour   → ads
       expire_hour       → catalog
 
-    Raises MissingOfferTtlConfigError when the section or any key is missing.
+    ``tiers`` limits which keys are required, so ``--tiers catalog`` runs do
+    not need cart/ads TTLs configured.
+
+    Raises MissingOfferTtlConfigError when the section or any required key is
+    missing.
     """
     mp = (marketplace or "").lower()
     section_name = "amz.offer.filter.{}".format(mp)
@@ -80,9 +104,11 @@ def load_marketplace_tier_ttls(config, marketplace):
     else:
         reported_section = "amz.offer.filter"
 
+    wanted = set(tiers) if tiers else set(ALL_TIERS)
     return {
         tier: _require_int(section, key, reported_section)
         for tier, key in _TIER_CONFIG_KEYS
+        if tier in wanted
     }
 
 

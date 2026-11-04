@@ -24,6 +24,7 @@ from carts_amz_offers.priority_tiers import (
     MissingOfferTtlConfigError,
     apply_catalog_min_fetch_age_days,
     load_marketplace_tier_ttls,
+    resolve_tiers,
 )
 from carts_amz_offers.sender import (
     CartAmzOffersUpdateTaskSender,
@@ -206,6 +207,16 @@ def _sender_log_basename(marketplaces):
         "priority sub-queue. Use 0 to fall back to expire_hour."
     ),
 )
+@click.option(
+    "--tiers",
+    "tiers",
+    multiple=True,
+    type=click.Choice([TIER_CART, TIER_ADS, TIER_CATALOG], case_sensitive=False),
+    help=(
+        "Tier phase(s) to run, repeatable (e.g. --tiers catalog). "
+        "Default: all (cart, ads, catalog)."
+    ),
+)
 def feed_seeds(
     gcs_service_account_path,
     broker_url,
@@ -213,9 +224,11 @@ def feed_seeds(
     force=False,
     marketplaces=(),
     min_fetch_age_days=3.0,
+    tiers=(),
 ):
     broker_url = normalize_broker(broker_url)
     marketplaces = resolve_marketplaces(marketplaces)
+    tiers = resolve_tiers(tiers)
     setup_cli_logging(
         "carts_amz_offers.cli",
         _sender_log_basename(marketplaces),
@@ -224,6 +237,7 @@ def feed_seeds(
         "[AmzOffersUpdate] Marketplaces: %s",
         ", ".join(marketplaces),
     )
+    logger.info("[AmzOffersUpdate] Tiers: %s", ", ".join(tiers))
     config = get_config()
     pg_config = config.get("pg_db")
     if not pg_config:
@@ -235,7 +249,7 @@ def feed_seeds(
     ttl_errors = []
     for mp in marketplaces:
         try:
-            ttl_by_marketplace[mp] = load_marketplace_tier_ttls(config, mp)
+            ttl_by_marketplace[mp] = load_marketplace_tier_ttls(config, mp, tiers)
         except MissingOfferTtlConfigError as exc:
             ttl_errors.append(str(exc))
     if ttl_errors:
@@ -272,7 +286,7 @@ def feed_seeds(
         depth_before = clear_marketplace_offer_queue(broker_url, marketplace)
         mp_state[marketplace]["stats"].queue_cnt_before = depth_before
 
-    for tier_name in TIER_PHASES:
+    for tier_name in tiers:
         logger.info("[AmzOffersUpdate] Starting tier phase: %s", tier_name)
         for marketplace in marketplaces:
             state = mp_state[marketplace]
