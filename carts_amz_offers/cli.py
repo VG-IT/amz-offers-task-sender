@@ -22,6 +22,7 @@ from carts_amz_offers.priority_tiers import (
     TIER_CART,
     TIER_CATALOG,
     MissingOfferTtlConfigError,
+    apply_catalog_min_fetch_age_days,
     load_marketplace_tier_ttls,
 )
 from carts_amz_offers.sender import (
@@ -194,12 +195,24 @@ def _sender_log_basename(marketplaces):
         "Default: all ({}).".format(", ".join(MARKETPLACES))
     ),
 )
+@click.option(
+    "--min-fetch-age-days",
+    type=float,
+    default=3.0,
+    show_default=True,
+    help=(
+        "Catalog tier threshold: (re)enqueue ASINs whose last price fetch is "
+        "older than this many days. Overrides expire_hour for the catalog "
+        "priority sub-queue. Use 0 to fall back to expire_hour."
+    ),
+)
 def feed_seeds(
     gcs_service_account_path,
     broker_url,
     qps,
     force=False,
     marketplaces=(),
+    min_fetch_age_days=3.0,
 ):
     broker_url = normalize_broker(broker_url)
     marketplaces = resolve_marketplaces(marketplaces)
@@ -228,6 +241,14 @@ def feed_seeds(
     if ttl_errors:
         raise click.ClickException(
             "Offer TTL config incomplete:\n  - {}".format("\n  - ".join(ttl_errors))
+        )
+
+    if min_fetch_age_days and float(min_fetch_age_days) > 0:
+        apply_catalog_min_fetch_age_days(ttl_by_marketplace, min_fetch_age_days)
+        logger.info(
+            "[AmzOffersUpdate] Catalog tier TTL pinned to %sh (min fetch age %s days)",
+            max(1, int(round(float(min_fetch_age_days) * 24))),
+            min_fetch_age_days,
         )
 
     cart_gcs = GCSHelper(gcs_service_account_path, BUCKET_NAME, CART_GCS_PREFIX)

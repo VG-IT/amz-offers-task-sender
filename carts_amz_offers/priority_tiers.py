@@ -84,3 +84,20 @@ def load_marketplace_tier_ttls(config, marketplace):
         tier: _require_int(section, key, reported_section)
         for tier, key in _TIER_CONFIG_KEYS
     }
+
+
+def apply_catalog_min_fetch_age_days(ttl_by_marketplace, days):
+    """Override the catalog tier TTL with a fixed "last fetched" age in days.
+
+    The catalog (PG) tier enqueues ASINs whose ES offer time is older than the
+    tier TTL, so pinning it to ``days`` means "send everything we have not
+    fetched a price for in the last ``days`` days" into the catalog priority
+    sub-queue. ``days`` of 0/None keeps the config ``expire_hour`` values.
+    """
+    if not days or float(days) <= 0:
+        return ttl_by_marketplace
+
+    hours = max(1, int(round(float(days) * 24)))
+    for ttls in ttl_by_marketplace.values():
+        ttls[TIER_CATALOG] = hours
+    return ttl_by_marketplace

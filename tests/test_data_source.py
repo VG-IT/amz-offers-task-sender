@@ -162,6 +162,54 @@ def test_load_marketplace_tier_ttls_requires_section():
         assert "amz.offer.filter.fr" in str(exc)
 
 
+def test_apply_catalog_min_fetch_age_days_overrides_only_catalog():
+    from carts_amz_offers.priority_tiers import (
+        TIER_ADS,
+        TIER_CART,
+        TIER_CATALOG,
+        apply_catalog_min_fetch_age_days,
+    )
+
+    ttls = {
+        "US": {TIER_CART: 24, TIER_ADS: 48, TIER_CATALOG: 120},
+        "DE": {TIER_CART: 12, TIER_ADS: 36, TIER_CATALOG: 96},
+    }
+
+    apply_catalog_min_fetch_age_days(ttls, 3)
+
+    assert ttls["US"][TIER_CATALOG] == 72
+    assert ttls["DE"][TIER_CATALOG] == 72
+    assert ttls["US"][TIER_CART] == 24
+    assert ttls["US"][TIER_ADS] == 48
+
+
+def test_apply_catalog_min_fetch_age_days_zero_keeps_config():
+    from carts_amz_offers.priority_tiers import (
+        TIER_ADS,
+        TIER_CART,
+        TIER_CATALOG,
+        apply_catalog_min_fetch_age_days,
+    )
+
+    original = {TIER_CART: 24, TIER_ADS: 48, TIER_CATALOG: 120}
+    for disabled in (0, 0.0, None):
+        ttls = {"US": dict(original)}
+        apply_catalog_min_fetch_age_days(ttls, disabled)
+        assert ttls["US"] == original
+
+
+def test_cli_exposes_min_fetch_age_days_option():
+    from click.testing import CliRunner
+
+    from carts_amz_offers.cli import feed_seeds
+
+    result = CliRunner().invoke(feed_seeds, ["--help"])
+
+    assert result.exit_code == 0
+    assert "--min-fetch-age-days" in result.output
+    assert "3.0" in result.output
+
+
 def test_clear_marketplace_offer_queue_deletes_priority_keys():
     from carts_amz_offers.sender import clear_marketplace_offer_queue
 
