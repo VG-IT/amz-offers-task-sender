@@ -167,10 +167,25 @@ uv run amz_offers_urgent_task_sender -p 0 -q 20 /tmp/amz_urgent_links.txt
 成功时日志类似：
 
 ```text
-[UrgentOfferSender] marketplace=us asins=4 priority=0 queue=SpapiItemOffersUpdate_US
-[UrgentOfferSender] queued marketplace=us asins=['B00WW3LSUO', ...] priority=0
+[UrgentOfferSender] marketplace=us asins=4 priority=0 queue=SpapiItemOffersUpdate_US mode=batch
+[UrgentOfferSender] queued marketplace=us asins=['B00WW3LSUO', ...] priority=0 queue=SpapiItemOffersUpdate_US mode=batch
 [UrgentOfferSender] done total_asins=4 priority=0
 ```
+
+#### 单 ASIN 取价队列（`--single-item`）
+
+加 `--single-item` 时改为向独立队列 `SpapiSingleItemOfferUpdate_{MARKETPLACE}` 投递：
+每个 ASIN 一条 `spapi_update_single_item_offer` 任务（`getItemOffers` 非 batch 接口），
+不再按 20 个 ASIN 合并。默认不带该参数，仍投递批量任务到 `SpapiItemOffersUpdate_{MARKETPLACE}`。
+
+```bash
+./scripts/send_urgent_item_offers.sh /tmp/amz_urgent_links.txt --single-item
+# 或
+uv run amz_offers_urgent_task_sender --single-item -p 0 -q 20 /tmp/amz_urgent_links.txt
+```
+
+> **上线注意**：offer worker 需在 `/etc/conf.d/em_celery` 的 `CELERY_OFFER_QUEUES` 中订阅
+> `SpapiSingleItemOfferUpdate_{MP}` 并重启；否则任务会静默堆积在 Redis（DB 不变）。
 
 | 环境变量 / 参数 | 默认 | 说明 |
 |-----------------|------|------|
@@ -185,6 +200,7 @@ uv run amz_offers_urgent_task_sender -p 0 -q 20 /tmp/amz_urgent_links.txt
 - **Broker DB**：线上 offer worker 连 Redis **`/1`**。本地 `~/.em_celery/config.ini` 的 `[broker_url] amz` 可能仍是 `/0`；紧急入队请用与线上一致的 `BROKER_URL`（可参考 `~/.em_celery/amz_offers_sender.env` 或生产机 `/home/Admin/.em_celery/amz_offers_sender.env`）。
 - **密码**：含 `$`、`^`、`*` 等字符时用单引号，或 URL 编码（`$`→`%24`，`^`→`%5E`，`*`→`%2A`）；格式为 `redis://:password@host:6379/1`（注意密码前的冒号）。
 - **与定时 sender**：本命令不 clear 队列；但定时 `amz_offers_update_task_sender` 启动时会清空该卖场全部 priority 子队列，若紧接着跑 cron，刚入的 priority 0 任务可能被清掉。
+- `--single-item`：每个 ASIN 单独一条 `spapi_update_single_item_offer` 任务，投递到 `SpapiSingleItemOfferUpdate_{MP}`（默认关闭）。
 
 ### 直接调用 CLI
 

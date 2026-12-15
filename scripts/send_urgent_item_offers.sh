@@ -10,6 +10,12 @@
 #   ./scripts/send_urgent_item_offers.sh /tmp/amz_urgent_links.txt
 #   LINKS_FILE=/tmp/amz_urgent_links.txt ./scripts/send_urgent_item_offers.sh
 #   ./scripts/send_urgent_item_offers.sh /tmp/links.txt -q 10
+#   ./scripts/send_urgent_item_offers.sh /tmp/links.txt --single-item
+#
+# --single-item enqueues one spapi_update_single_item_offer task per ASIN onto
+# SpapiSingleItemOfferUpdate_{MARKETPLACE} instead of batch tasks on
+# SpapiItemOffersUpdate_{MARKETPLACE}. The offer worker must subscribe to the
+# single-item queue (CELERY_OFFER_QUEUES).
 #
 # Env:
 #   EM_SPAPI_CELERY_CONFIG  required by em-spapi-celery (e.g. ~/.em_celery/config.ini)
