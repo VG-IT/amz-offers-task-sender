@@ -19,6 +19,7 @@ dev = [
 [project.scripts]
 amz_offers_update_task_sender = "carts_amz_offers.cli:feed_seeds"
 amz_offers_urgent_task_sender = "carts_amz_offers.urgent_cli:send_urgent_offers"
+amz_live_dispatch = "carts_amz_offers.live_cli:dispatch_live"
 
 [tool.uv.sources]
 em-spapi-celery = { path = "../em-spapi-celery", editable = true }
