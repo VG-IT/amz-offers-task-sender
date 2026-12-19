@@ -1,0 +1,17 @@
+# Crontab snippet for the live dispatch (em-products live offer checks and
+# catalog fetches → SpapiSingleItemOfferUpdate_<MP> / SpapiCatalogItemsUpdate_<MP>
+# at priority 0). Install on the VPS as user Admin (merge into crontab -e).
+#
+# Every minute, one cycle per run. Run it on ONE host only: two dispatchers
+# would each claim a cycle's share.
+# Lock: ~/.em_celery/locks/amz_live_dispatch.lock
+# Log:  /tmp/amz_live_dispatch_cron.log (logrotate: scripts/logrotate.amz_offers_update_task_sender)
+#
+# Only list marketplaces in [live_dispatch] spapi_marketplaces whose
+# em-spapi-celery offer and catalog workers already consume these queues.
+
+SHELL=/bin/bash
+PATH=/home/Admin/.local/bin:/usr/local/bin:/usr/bin:/bin
+HOME=/home/Admin
+
+* * * * * /home/Admin/scripts/run_amz_live_dispatch.sh >> /tmp/amz_live_dispatch_cron.log 2>&1

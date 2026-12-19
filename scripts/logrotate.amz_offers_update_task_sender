@@ -1,10 +1,11 @@
-# Keep ~2 days of amz-offers-update-task-sender cron logs under /tmp.
+# Keep ~2 days of amz-offers-update-task-sender and live dispatch cron logs under /tmp.
 # Install on VPS:
 #   sudo cp scripts/logrotate.amz_offers_update_task_sender \
 #     /etc/logrotate.d/amz_offers_update_task_sender
 # copytruncate: safe with cron ">> file 2>&1" appenders.
 # su: required because /tmp is world-writable.
 /tmp/amz_offers_update_task_sender_*.log
+/tmp/amz_live_dispatch_cron.log
 {
     daily
     rotate 2

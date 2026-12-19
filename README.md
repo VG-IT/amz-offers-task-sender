@@ -2,6 +2,8 @@
 
 从 **cart / ads / catalog** 三类数据源（或本地 Amazon 链接文件）读取 ASIN，经 [em-spapi-celery](../em-spapi-celery) 的 `dispatch_task` 写入 Celery 队列。Worker 消费在 `em-spapi-celery`；本仓库只做 **producer（入队）**。
 
+另有 `amz_live_dispatch`：从 em-products 领取实时报价检查和目录补抓，以 priority 0 投给 em-spapi-celery（见[实时报价检查与目录补抓派单](#实时报价检查与目录补抓派单em-products)）。
+
 ## 功能概览
 
 一次运行按 **tier 全局阶段** 处理全部 marketplace（US、CA、MX、AE、DE、IN、IT、JP、UK、BR、NL、BE、FR、PL、TR、AU、ES、SG）：
@@ -271,6 +273,59 @@ ads_expire_hour = 48
 
 每个 `MARKETPLACES` 中的卖场都必须有完整的上述三项配置。
 
+## 实时报价检查与目录补抓派单（em-products）
+
+em-ops 在 em-products 里排队实时报价检查（下单商品的来源价格和库存）和目录补抓（缺重量、尺寸的商品）。`amz_live_dispatch` 每分钟从 em-products 领一批，投到 em-spapi-celery 的队列；worker 调 SP-API 后把结果直接回写 em-products。派单本身不调 SP-API。这部分原来在 em-celery / em-tasks（`live_offer_dispatch`、`catalog_fill_dispatch` + beat），两个仓库已弃用，现在在这里。
+
+| 种类 | 队列 | 任务 | 每条消息 | 每个卖场每轮 |
+|------|------|------|----------|--------------|
+| 实时报价检查 | `SpapiSingleItemOfferUpdate_{MP}`，priority 0（无后缀 list） | `live_offer_check_spapi` | 1 个检查（getItemOffers） | `offer_checks_per_cycle`（默认 20） |
+| 目录补抓 | `SpapiCatalogItemsUpdate_{MP}`，priority 0（无后缀 list） | `spapi_catalog_fill` | 最多 20 个 ASIN | `catalog_chunks_per_cycle` 条（默认 3） |
+
+- priority 0 是最高优先级：offer worker 先取实时检查，再取 `:1`–`:9` 的单 ASIN 刷新；catalog worker 先取补抓，再取 `:9` 的 bulk 目录刷新。
+- **积压检查**：某个队列的 priority 0 list 里已有超过 `low_water`（默认 2）条消息时，这一轮不领该卖场的活（那台 worker 落后或没起），留在 em-products 里 pending。只数 priority 0 的 list，低优先级的积压不影响。
+- 消息过期时间比租约短 60 秒（检查 540 秒，补抓 1740 秒）；投递失败的行立即 release 回 em-products。
+- 只派 SP-API 检查，eBay 检查暂不支持。
+- 只能在**一台**机器上跑；两个派单进程会各自领一份。
+- `send_urgent_item_offers.sh --single-item` 也会往 `SpapiSingleItemOfferUpdate_{MP}` 的 priority 0 投消息，这些消息会算进实时检查的积压。
+
+### 配置
+
+`EM_SPAPI_CELERY_CONFIG` 指向的 `config.ini`：
+
+```ini
+[em_products]
+base_url = https://<em-products host>
+token = <EM_PRODUCTS_API_TOKEN>
+
+[live_dispatch]
+spapi_marketplaces = UK,DE,FR,IT,ES,JP   ; 只填 worker 已在消费这些队列的卖场
+offer_checks_per_cycle = 20              ; 每个卖场每轮的检查数，0 = 不派
+catalog_chunks_per_cycle = 3             ; 每个卖场每轮的补抓消息数（×20 ASIN），0 = 不派
+low_water = 2                            ; priority 0 list 超过这个数就跳过
+```
+
+`BROKER_URL` 与线上 worker 一致（生产是 Redis `/1`，见上文）。em-spapi-celery 那边：offer worker 的 `CELERY_OFFER_QUEUES` 要包含 `SpapiSingleItemOfferUpdate_{MP}`，catalog worker 的 `CELERY_CATALOG_QUEUES` 要包含 `SpapiCatalogItemsUpdate_{MP}`。先确认 worker 已在消费，再把卖场加进 `spapi_marketplaces`；顺序反了，检查会被领走、等租约到期后重新排队。
+
+### 运行
+
+```bash
+# 跑一轮
+./scripts/run_amz_live_dispatch.sh
+# 或直接
+uv run amz_live_dispatch -b "$BROKER_URL"
+uv run amz_live_dispatch --no-catalog          # 只派实时检查
+uv run amz_live_dispatch --loop --interval 60  # 常驻（如 systemd），每 60 秒一轮
+```
+
+cron（见 `scripts/crontab.amz_live_dispatch.example`，`run_with_lock.sh` 保证同一时间只有一个）：
+
+```cron
+* * * * * /home/Admin/scripts/run_amz_live_dispatch.sh >> /tmp/amz_live_dispatch_cron.log 2>&1
+```
+
+每轮一行统计：`[LiveDispatch] offers {'queues': {'SpapiSingleItemOfferUpdate_DE': {'claimed', 'enqueued', 'released', 'skipped'}, ...}, 'errors': [...]}`，`catalog` 同理。`skipped` 为 `backlog N` 表示该卖场 worker 落后，`length unknown` 表示连不上 broker。
+
 ## 数据源
 
 ### Cart 种子（GCS）
@@ -350,6 +405,7 @@ uv run pytest
 ## 与 em-spapi-celery 的关系
 
 - 本项目是**独立的 seed → 入队**工具，不包含 worker 逻辑
+- `amz_live_dispatch` 用 em-spapi-celery 的 `live_offer_check_spapi` / `spapi_catalog_fill` 任务和 `em_tasks.live_offers` 的 em-products 客户端
 - 使用 `em-spapi-celery` 的 `dispatch_task()` 与 Redis 优先级子队列（`:0` … `:9`）
 - 队列深度统计与清空覆盖全部 priority 子队列
 - Worker 按 priority 0 → 9 顺序消费，cart(3) 优先于 ads(5) 和 catalog(8)
