@@ -28,14 +28,14 @@ class FakeClient:
             self.pending.remove(r)
         return out
 
-    def claim_offer_checks(self, providers, marketplaces=None, limit=100, worker=None, lease_seconds=None):
+    def claim_offer_checks(self, providers, marketplaces=None, limit=100, worker=None, lease_seconds=None, **kind):
         self.offer_claims.append(
-            dict(providers=providers, marketplaces=marketplaces, limit=limit, worker=worker, lease=lease_seconds)
+            dict(providers=providers, marketplaces=marketplaces, limit=limit, worker=worker, lease=lease_seconds, **kind)
         )
         return self._take(marketplaces, limit, provider=providers[0])
 
-    def claim_catalog_fetches(self, marketplaces=None, limit=100, worker=None, lease_seconds=None):
-        self.catalog_claims.append((marketplaces, limit, worker, lease_seconds))
+    def claim_catalog_fetches(self, marketplaces=None, limit=100, worker=None, lease_seconds=None, **kind):
+        self.catalog_claims.append((marketplaces, limit, worker, lease_seconds, *kind.items()))
         return self._take(marketplaces, limit)
 
     def claim_catalog_searches(self, marketplaces=None, limit=10, worker=None, lease_seconds=None):
@@ -264,3 +264,49 @@ def test_search_enqueue_failure_releases_it():
     assert client.released == [
         {"id": 1, "outcome": "unknown", "release": True, "error": "enqueue failed: broker down"}
     ]
+
+
+def test_bulk_checks_go_20_per_message_at_priority_1():
+    client = FakeClient(rows("DE", range(1, 131)))
+    broker = Broker(lengths={"SpapiSingleItemOfferUpdate_DE": 50, "SpapiSingleItemOfferUpdate_DE:9": 500})
+    stats = dispatch_offer_checks(
+        client,
+        QueueDispatcher(broker.length, broker.enqueue),
+        DispatchSettings(spapi_marketplaces=("DE",)),
+        worker="d1",
+        bulk=True,
+    )
+    assert [(task, key, mp, len(chunk), expires) for task, key, (mp, chunk), expires in broker.sent] == [
+        ("bulk_offer_check_spapi", "SpapiSingleItemOfferUpdate_DE:1", "DE", 20, 1740)
+    ] * 5
+    assert client.offer_claims == [
+        dict(providers=["spapi"], marketplaces=["DE"], limit=100, worker="d1", lease=1800, bulk=True)
+    ]
+    assert stats.queues["SpapiSingleItemOfferUpdate_DE:1"]["enqueued"] == 100
+
+
+def test_bulk_fetches_go_to_priority_1_and_wait_for_their_own_backlog():
+    client = FakeClient(rows("UK", range(1, 31)) + rows("JP", [100]))
+    broker = Broker(lengths={"SpapiCatalogItemsUpdate_JP:1": 3})
+    stats = dispatch_catalog_fetches(
+        client,
+        QueueDispatcher(broker.length, broker.enqueue),
+        DispatchSettings(spapi_marketplaces=("UK", "JP")),
+        bulk=True,
+    )
+    assert [(task, key, len(chunk)) for task, key, (_, chunk), _ in broker.sent] == [
+        ("spapi_catalog_fill", "SpapiCatalogItemsUpdate_UK:1", 20),
+        ("spapi_catalog_fill", "SpapiCatalogItemsUpdate_UK:1", 10),
+    ]
+    assert client.catalog_claims == [(["UK"], 100, None, 1800, ("bulk", True))]
+    assert stats.queues["SpapiCatalogItemsUpdate_JP:1"]["skipped"] == "backlog 3"
+
+
+def test_live_work_is_claimed_without_the_bulk_one():
+    client = FakeClient([])
+    dispatcher = QueueDispatcher(Broker().length, Broker().enqueue)
+    settings = DispatchSettings(spapi_marketplaces=("DE",))
+    dispatch_offer_checks(client, dispatcher, settings, bulk=False)
+    dispatch_catalog_fetches(client, dispatcher, settings, bulk=False)
+    assert client.offer_claims[0]["bulk"] is False and client.offer_claims[0]["lease"] == 600
+    assert client.catalog_claims == [(["DE"], 60, None, 1800, ("bulk", False))]

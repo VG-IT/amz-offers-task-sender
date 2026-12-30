@@ -22,6 +22,7 @@ from em_celery.tools._sender_common import broker_connection, broker_option, nor
 from em_tasks.live_offers import build_client
 
 from carts_amz_offers.live_dispatch import (
+    BULK_OFFER_TASK,
     CATALOG_TASK,
     OFFER_TASK,
     SEARCH_TASK,
@@ -39,8 +40,11 @@ logger = logging.getLogger("carts_amz_offers.live_cli")
 TASKS = {OFFER_TASK: live_offer_check_spapi, CATALOG_TASK: spapi_catalog_fill}
 # An em-spapi-celery from before the keyword searches has no such task: the
 # checks and fetches are still dispatched, the searches wait in em-products.
-if hasattr(live_tasks, SEARCH_TASK):
-    TASKS[SEARCH_TASK] = getattr(live_tasks, SEARCH_TASK)
+# Likewise one from before the bulk checks: all checks and fetches are then
+# dispatched as live ones.
+for name in (SEARCH_TASK, BULK_OFFER_TASK):
+    if hasattr(live_tasks, name):
+        TASKS[name] = getattr(live_tasks, name)
 
 
 def build_dispatcher(broker_url, low_water):
@@ -68,17 +72,29 @@ def build_dispatcher(broker_url, low_water):
 
 def run_cycle(client, dispatcher, settings, worker, offers=True, catalog=True, searches=True):
     stats = {}
+    split = BULK_OFFER_TASK in TASKS
+    live = False if split else None
     if offers:
         stats["offers"] = dispatch_offer_checks(
-            client, dispatcher, settings, worker=worker, stats=DispatchStats()
+            client, dispatcher, settings, worker=worker, stats=DispatchStats(), bulk=live
         ).as_dict()
     if catalog:
         stats["catalog"] = dispatch_catalog_fetches(
-            client, dispatcher, settings, worker=worker, stats=DispatchStats()
+            client, dispatcher, settings, worker=worker, stats=DispatchStats(), bulk=live
         ).as_dict()
     if searches:
         stats["searches"] = dispatch_catalog_searches(
             client, dispatcher, settings, worker=worker, stats=DispatchStats()
+        ).as_dict()
+    # After the searches, which somebody waits for: they share a priority list,
+    # and the backlog of one holds the other back.
+    if offers and split:
+        stats["bulk offers"] = dispatch_offer_checks(
+            client, dispatcher, settings, worker=worker, stats=DispatchStats(), bulk=True
+        ).as_dict()
+    if catalog and split:
+        stats["bulk catalog"] = dispatch_catalog_fetches(
+            client, dispatcher, settings, worker=worker, stats=DispatchStats(), bulk=True
         ).as_dict()
     for kind, value in stats.items():
         logger.info("[LiveDispatch] %s %s", kind, value)
@@ -104,7 +120,7 @@ def dispatch_live(broker_url, offers=True, catalog=True, searches=True, loop=Fal
     """Claim pending checks / fetches / searches of ``[live_dispatch]
     spapi_marketplaces`` from em-products and enqueue them on
     SpapiSingleItemOfferUpdate_{MP} / SpapiCatalogItemsUpdate_{MP}: checks and
-    fetches at priority 0, searches at 1."""
+    fetches at priority 0, searches, bulk checks and bulk fetches at 1."""
     setup_cli_logging("carts_amz_offers", "amz_live_dispatch.log")
     broker_url = normalize_broker(broker_url)
     config = get_config()
@@ -118,6 +134,8 @@ def dispatch_live(broker_url, offers=True, catalog=True, searches=True, loop=Fal
     if searches and SEARCH_TASK not in TASKS:
         logger.warning("[LiveDispatch] em-spapi-celery here has no %s, searches skipped", SEARCH_TASK)
         searches = False
+    if BULK_OFFER_TASK not in TASKS:
+        logger.warning("[LiveDispatch] em-spapi-celery here has no %s, bulk checks go as live ones", BULK_OFFER_TASK)
     dispatcher = build_dispatcher(broker_url, settings.low_water)
     worker = "amz-live-dispatch@{}".format(socket.gethostname())
     logger.info(

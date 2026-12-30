@@ -14,7 +14,12 @@ em-ops queues the work in em-products. Each cycle, for every marketplace in
   ahead of the bulk catalog refreshes;
 - keyword searches of em-ops' product selection go to the same catalog queue,
   one search per message (``spapi_catalog_search``), at priority 1: after the
-  catalog fetches, ahead of the bulk refreshes.
+  catalog fetches, ahead of the bulk refreshes;
+- bulk checks and bulk fetches, which nobody waits for (em-ops builds its
+  product selection pool with thousands of them), go to the same two queues at
+  priority 1, after all live work and ahead of all refreshes: up to 20 checks
+  per message (``bulk_offer_check_spapi``, one getItemOffersBatch request) and
+  up to 20 fetches (``spapi_catalog_fill``).
 
 Per queue: skip when the list of that priority already holds more than
 ``low_water`` messages (that deployment is behind or down; the work stays
@@ -37,15 +42,20 @@ logger = logging.getLogger("carts_amz_offers.live_dispatch")
 
 # getItemOffers takes one ASIN; searchCatalogItems up to 20.
 OFFER_CHUNK = 1
+# getItemOffersBatch.
+BULK_OFFER_CHUNK = 20
 CATALOG_CHUNK = 20
 # A search takes up to 50 requests.
 SEARCH_CHUNK = 1
 # Redis priority (0 = highest, the base list; 9 = lowest).
 LIVE_PRIORITY = 0
 SEARCH_PRIORITY = 1
+BULK_PRIORITY = 1
 OFFER_LEASE_SECONDS = 600
 CATALOG_LEASE_SECONDS = 1800
 SEARCH_LEASE_SECONDS = 1800
+# One request in 10 seconds per worker, which other marketplaces use too.
+BULK_OFFER_LEASE_SECONDS = 1800
 # From a message's expiry to the end of the lease: time for the worker to run
 # one that it took at the last moment. A search asks for no more pages after
 # 10 minutes (MAX_SECONDS in em-spapi-celery's catalog_search); its last page
@@ -53,6 +63,7 @@ SEARCH_LEASE_SECONDS = 1800
 RUN_SECONDS = 60
 SEARCH_RUN_SECONDS = 720
 OFFER_TASK = "live_offer_check_spapi"
+BULK_OFFER_TASK = "bulk_offer_check_spapi"
 CATALOG_TASK = "spapi_catalog_fill"
 SEARCH_TASK = "spapi_catalog_search"
 
@@ -81,6 +92,8 @@ class DispatchSettings:
     offer_checks_per_cycle: int = 20
     catalog_chunks_per_cycle: int = 3
     catalog_searches_per_cycle: int = 2
+    bulk_offer_chunks_per_cycle: int = 5
+    bulk_catalog_chunks_per_cycle: int = 5
     low_water: int = 2
 
     @classmethod
@@ -96,6 +109,8 @@ class DispatchSettings:
             offer_checks_per_cycle=int(cfg.get("offer_checks_per_cycle", 20)),
             catalog_chunks_per_cycle=int(cfg.get("catalog_chunks_per_cycle", 3)),
             catalog_searches_per_cycle=int(cfg.get("catalog_searches_per_cycle", 2)),
+            bulk_offer_chunks_per_cycle=int(cfg.get("bulk_offer_chunks_per_cycle", 5)),
+            bulk_catalog_chunks_per_cycle=int(cfg.get("bulk_catalog_chunks_per_cycle", 5)),
             low_water=int(cfg.get("low_water", 2)),
         )
 
@@ -190,15 +205,23 @@ class QueueDispatcher:
         return entry["enqueued"]
 
 
+def _kind(bulk: bool | None) -> dict[str, bool]:
+    return {} if bulk is None else {"bulk": bulk}
+
+
 def dispatch_offer_checks(
     client: Any,
     dispatcher: QueueDispatcher,
     settings: DispatchSettings,
     worker: str | None = None,
     stats: DispatchStats | None = None,
+    bulk: bool | None = None,
 ) -> DispatchStats:
-    """Live offer checks of each configured SP-API marketplace."""
+    """Offer checks of each configured SP-API marketplace: the live ones, or
+    with ``bulk`` the bulk ones. None: all of them as live checks, for workers
+    that do not know the bulk task."""
     stats = stats or DispatchStats()
+    lease = BULK_OFFER_LEASE_SECONDS if bulk else OFFER_LEASE_SECONDS
 
     def release(rows: Rows, error: str) -> None:
         client.submit_offer_check_results(
@@ -212,19 +235,21 @@ def dispatch_offer_checks(
         dispatcher.dispatch(
             stats,
             queue=offer_queue(marketplace),
-            task=OFFER_TASK,
+            task=BULK_OFFER_TASK if bulk else OFFER_TASK,
             claim=lambda n, mp=marketplace: client.claim_offer_checks(
                 providers=["spapi"],
                 marketplaces=[mp],
                 limit=n,
                 worker=worker,
-                lease_seconds=OFFER_LEASE_SECONDS,
+                lease_seconds=lease,
+                **_kind(bulk),
             ),
             release=release,
             args=lambda chunk, mp=marketplace: (mp, list(chunk)),
-            chunk_size=OFFER_CHUNK,
-            chunks=settings.offer_checks_per_cycle,
-            lease_seconds=OFFER_LEASE_SECONDS,
+            chunk_size=BULK_OFFER_CHUNK if bulk else OFFER_CHUNK,
+            chunks=settings.bulk_offer_chunks_per_cycle if bulk else settings.offer_checks_per_cycle,
+            lease_seconds=lease,
+            priority=BULK_PRIORITY if bulk else LIVE_PRIORITY,
         )
     return stats
 
@@ -235,8 +260,10 @@ def dispatch_catalog_fetches(
     settings: DispatchSettings,
     worker: str | None = None,
     stats: DispatchStats | None = None,
+    bulk: bool | None = None,
 ) -> DispatchStats:
-    """Catalog fetches of each configured SP-API marketplace."""
+    """Catalog fetches of each configured SP-API marketplace: with ``bulk``
+    the bulk ones, with False the others, with None all of them."""
     stats = stats or DispatchStats()
 
     def release(rows: Rows, error: str) -> None:
@@ -257,12 +284,14 @@ def dispatch_catalog_fetches(
                 limit=n,
                 worker=worker,
                 lease_seconds=CATALOG_LEASE_SECONDS,
+                **_kind(bulk),
             ),
             release=release,
             args=lambda chunk, mp=marketplace: (mp, list(chunk)),
             chunk_size=CATALOG_CHUNK,
-            chunks=settings.catalog_chunks_per_cycle,
+            chunks=settings.bulk_catalog_chunks_per_cycle if bulk else settings.catalog_chunks_per_cycle,
             lease_seconds=CATALOG_LEASE_SECONDS,
+            priority=BULK_PRIORITY if bulk else LIVE_PRIORITY,
         )
     return stats
 
