@@ -285,7 +285,7 @@ em-ops 在 em-products 里排队实时报价检查（下单商品的来源价格
 
 - priority 0 是最高优先级：offer worker 先取实时检查，再取 `:1`–`:9` 的单 ASIN 刷新；catalog worker 先取补抓，再取 `:9` 的 bulk 目录刷新。
 - **积压检查**：某个队列的 priority 0 list 里已有超过 `low_water`（默认 2）条消息时，这一轮不领该卖场的活（那台 worker 落后或没起），留在 em-products 里 pending。只数自己那个优先级的 list，低优先级的积压不影响。
-- 消息过期时间比租约短 60 秒（检查 540 秒，补抓和搜索 1740 秒）；投递失败的行立即 release 回 em-products。
+- 消息过期时间比租约短 60 秒（检查 540 秒，补抓 1740 秒）；搜索短 12 分钟（1080 秒），因为一个搜索最多可能跑 11 分钟左右；投递失败的行立即 release 回 em-products。
 - 只派 SP-API 检查，eBay 检查暂不支持。
 - 只能在**一台**机器上跑；两个派单进程会各自领一份。
 - `send_urgent_item_offers.sh --single-item` 也会往 `SpapiSingleItemOfferUpdate_{MP}` 的 priority 0 投消息，这些消息会算进实时检查的积压。
@@ -307,7 +307,7 @@ catalog_searches_per_cycle = 2           ; 每个卖场每轮的关键词搜索�
 low_water = 2                            ; priority 0 list 超过这个数就跳过
 ```
 
-`BROKER_URL` 与线上 worker 一致（生产是 Redis `/1`，见上文）。em-spapi-celery 那边：offer worker 的 `CELERY_OFFER_QUEUES` 要包含 `SpapiSingleItemOfferUpdate_{MP}`，catalog worker 的 `CELERY_CATALOG_QUEUES` 要包含 `SpapiCatalogItemsUpdate_{MP}`。关键词搜索要求本机和 worker 上的 em-spapi-celery 都已有 `spapi_catalog_search`：先更新 em-spapi-celery，再更新本仓库，否则 `amz_live_dispatch` 启动时就会报导入错误。先确认 worker 已在消费，再把卖场加进 `spapi_marketplaces`；顺序反了，检查会被领走、等租约到期后重新排队。
+`BROKER_URL` 与线上 worker 一致（生产是 Redis `/1`，见上文）。em-spapi-celery 那边：offer worker 的 `CELERY_OFFER_QUEUES` 要包含 `SpapiSingleItemOfferUpdate_{MP}`，catalog worker 的 `CELERY_CATALOG_QUEUES` 要包含 `SpapiCatalogItemsUpdate_{MP}`。关键词搜索要求本机和 worker 上的 em-spapi-celery 都已有 `spapi_catalog_search`：先更新所有 worker，再更新本机的 em-spapi-celery 和本仓库。本机的 em-spapi-celery 还没有这个任务时，`amz_live_dispatch` 只记一条警告、不派搜索，检查和补抓照常；worker 还没有时，搜索会被领走、丢弃，等租约到期后重新排队。先确认 worker 已在消费，再把卖场加进 `spapi_marketplaces`；顺序反了，检查会被领走、等租约到期后重新排队。
 
 ### 运行
 

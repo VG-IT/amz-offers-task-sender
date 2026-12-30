@@ -246,8 +246,8 @@ def test_keyword_searches_go_to_the_catalog_queue_one_per_message_at_priority_1(
         worker="d1",
     )
     assert [(task, key, [r["id"] for r in chunk], expires) for task, key, (_, chunk), expires in broker.sent] == [
-        ("spapi_catalog_search", "SpapiCatalogItemsUpdate_UK:1", [1], 1740),
-        ("spapi_catalog_search", "SpapiCatalogItemsUpdate_UK:1", [2], 1740),
+        ("spapi_catalog_search", "SpapiCatalogItemsUpdate_UK:1", [1], 1080),
+        ("spapi_catalog_search", "SpapiCatalogItemsUpdate_UK:1", [2], 1080),
     ]
     assert client.search_claims == [(["UK"], 2, "d1", 1800)]
     assert stats.queues["SpapiCatalogItemsUpdate_JP:1"]["skipped"] == "backlog 3"

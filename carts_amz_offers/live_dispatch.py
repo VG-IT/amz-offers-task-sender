@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Live offer checks, catalog fill and keyword searches: claim work from em-products and hand
-it to the SP-API workers (em-spapi-celery).
+"""Live offer checks, catalog fill and keyword searches: claim work from
+em-products and hand it to the SP-API workers (em-spapi-celery).
 
 em-ops queues the work in em-products. Each cycle, for every marketplace in
 ``[live_dispatch] spapi_marketplaces``:
@@ -19,9 +19,9 @@ em-ops queues the work in em-products. Each cycle, for every marketplace in
 Per queue: skip when the list of that priority already holds more than
 ``low_water`` messages (that deployment is behind or down; the work stays
 pending in em-products), else claim up to the cycle's share of rows of that
-marketplace and enqueue them with an expiry a minute before their lease runs
-out. Rows that could not be enqueued are released at once. Only SP-API checks
-are claimed; eBay checks are not supported for now.
+marketplace and enqueue them with an expiry a minute (a search: 12 minutes)
+before their lease runs out. Rows that could not be enqueued are released at
+once. Only SP-API checks are claimed; eBay checks are not supported for now.
 
 The dispatcher never calls SP-API; the workers post results straight back to
 em-products.
@@ -46,6 +46,12 @@ SEARCH_PRIORITY = 1
 OFFER_LEASE_SECONDS = 600
 CATALOG_LEASE_SECONDS = 1800
 SEARCH_LEASE_SECONDS = 1800
+# From a message's expiry to the end of the lease: time for the worker to run
+# one that it took at the last moment. A search asks for no more pages after
+# 10 minutes (MAX_SECONDS in em-spapi-celery's catalog_search); its last page
+# may still be throttled for over a minute.
+RUN_SECONDS = 60
+SEARCH_RUN_SECONDS = 720
 OFFER_TASK = "live_offer_check_spapi"
 CATALOG_TASK = "spapi_catalog_fill"
 SEARCH_TASK = "spapi_catalog_search"
@@ -135,6 +141,7 @@ class QueueDispatcher:
         chunks: int,
         lease_seconds: int,
         priority: int = LIVE_PRIORITY,
+        run_seconds: int = RUN_SECONDS,
     ) -> int:
         """One queue's turn; returns the rows enqueued."""
         name = priority_list(queue, priority)
@@ -161,7 +168,7 @@ class QueueDispatcher:
             return 0
         entry["claimed"] += len(rows)
 
-        expires = max(60, int(lease_seconds) - 60)
+        expires = max(60, int(lease_seconds) - run_seconds)
         failed: Rows = []
         last_error: Exception | None = None
         for start in range(0, len(rows), chunk_size):
@@ -295,5 +302,6 @@ def dispatch_catalog_searches(
             chunks=settings.catalog_searches_per_cycle,
             lease_seconds=SEARCH_LEASE_SECONDS,
             priority=SEARCH_PRIORITY,
+            run_seconds=SEARCH_RUN_SECONDS,
         )
     return stats

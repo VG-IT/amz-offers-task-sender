@@ -16,11 +16,8 @@ import redis
 from em_celery import get_config
 from em_celery.runtime import setup_cli_logging
 from em_celery.scheduling.send import dispatch_task
-from em_celery.tasks.live_tasks import (
-    live_offer_check_spapi,
-    spapi_catalog_fill,
-    spapi_catalog_search,
-)
+from em_celery.tasks import live_tasks
+from em_celery.tasks.live_tasks import live_offer_check_spapi, spapi_catalog_fill
 from em_celery.tools._sender_common import broker_connection, broker_option, normalize_broker
 from em_tasks.live_offers import build_client
 
@@ -39,11 +36,11 @@ from carts_amz_offers.live_dispatch import (
 
 logger = logging.getLogger("carts_amz_offers.live_cli")
 
-TASKS = {
-    OFFER_TASK: live_offer_check_spapi,
-    CATALOG_TASK: spapi_catalog_fill,
-    SEARCH_TASK: spapi_catalog_search,
-}
+TASKS = {OFFER_TASK: live_offer_check_spapi, CATALOG_TASK: spapi_catalog_fill}
+# An em-spapi-celery from before the keyword searches has no such task: the
+# checks and fetches are still dispatched, the searches wait in em-products.
+if hasattr(live_tasks, SEARCH_TASK):
+    TASKS[SEARCH_TASK] = getattr(live_tasks, SEARCH_TASK)
 
 
 def build_dispatcher(broker_url, low_water):
@@ -118,6 +115,9 @@ def dispatch_live(broker_url, offers=True, catalog=True, searches=True, loop=Fal
             "whose SP-API workers consume the live queues"
         )
     client = build_client(config)
+    if searches and SEARCH_TASK not in TASKS:
+        logger.warning("[LiveDispatch] em-spapi-celery here has no %s, searches skipped", SEARCH_TASK)
+        searches = False
     dispatcher = build_dispatcher(broker_url, settings.low_water)
     worker = "amz-live-dispatch@{}".format(socket.gethostname())
     logger.info(
