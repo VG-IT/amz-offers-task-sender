@@ -285,7 +285,7 @@ em-ops 在 em-products 里排队实时报价检查（下单商品的来源价格
 | 批量报价检查（em-ops 建预选库） | `SpapiSingleItemOfferUpdate_{MP}`，priority 1（`:1`） | `bulk_offer_check_spapi` | 最多 20 个检查（一次 getItemOffersBatch） | `bulk_offer_chunks_per_cycle` 条（默认 5） |
 | 批量目录补抓（em-ops 建预选库） | `SpapiCatalogItemsUpdate_{MP}`，priority 1（`:1`） | `spapi_catalog_fill` | 最多 20 个 ASIN | `bulk_catalog_chunks_per_cycle` 条（默认 5） |
 
-- 批量的（em-products 里 `bulk = true`，没有人在等结果）排在所有实时检查和补抓之后、所有刷新之前。每个卖场每分钟最多 100 个；每台 worker 每 10 秒只能发一次 getItemOffersBatch，与 bulk 报价刷新共用，所以建库期间刷新会变慢，只有一台 worker 的卖场（如 JP）最明显，可以调小 `bulk_offer_chunks_per_cycle`。
+- 批量的（em-products 里 `bulk = true`，没有人在等结果）排在所有实时检查和补抓之后、所有刷新之前。每个卖场每轮最多各 100 个，每天查多少由 em-ops 的 `checks_per_day` 决定。每台 worker 每 10 秒只能发一次 getItemOffersBatch，与 bulk 报价刷新共用，所以建库期间刷新会变慢，只有一台 worker 的卖场（如 JP）最明显，可以在 em-ops 调小该卖场的 `checks_per_day`。一轮只有几秒到十几秒时（`--loop --interval 10`），调小 `bulk_offer_chunks_per_cycle` 基本不起作用：worker 每 10 秒本来就只能做一条。
 - priority 0 是最高优先级：offer worker 先取实时检查，再取 `:1`–`:9` 的单 ASIN 刷新；catalog worker 先取补抓，再取 `:9` 的 bulk 目录刷新。
 - **积压检查**：某个队列的 list 里已有超过 `low_water`（默认 2）条消息时，这一轮不领该卖场的活（那台 worker 落后或没起），留在 em-products 里 pending。只数自己那个优先级的 list，低优先级的积压不影响。
 - 消息过期时间比租约短 60 秒（检查 540 秒，补抓和批量检查 1740 秒）；搜索短 12 分钟（1080 秒），因为一个搜索最多可能跑 11 分钟左右；投递失败的行立即 release 回 em-products。
@@ -312,7 +312,7 @@ bulk_catalog_chunks_per_cycle = 5        ; 每个卖场每轮的批量补抓消�
 low_water = 2                            ; 该优先级的 list 超过这个数就跳过
 ```
 
-`BROKER_URL` 与线上 worker 一致（生产是 Redis `/1`，见上文）。em-spapi-celery 那边：offer worker 的 `CELERY_OFFER_QUEUES` 要包含 `SpapiSingleItemOfferUpdate_{MP}`，catalog worker 的 `CELERY_CATALOG_QUEUES` 要包含 `SpapiCatalogItemsUpdate_{MP}`。关键词搜索要求本机和 worker 上的 em-spapi-celery 都已有 `spapi_catalog_search`：先更新所有 worker，再更新本机的 em-spapi-celery 和本仓库。本机的 em-spapi-celery 还没有这个任务时，`amz_live_dispatch` 只记一条警告、不派搜索，检查和补抓照常；worker 还没有时，搜索会被领走、丢弃，等租约到期后重新排队。批量检查同理要求 `bulk_offer_check_spapi`：本机还没有时，批量的检查和补抓照旧按实时的派；worker 还没有时，消息会被丢弃，等 30 分钟租约到期后重新排队，所以同样要先更新所有 worker。先确认 worker 已在消费，再把卖场加进 `spapi_marketplaces`；顺序反了，检查会被领走、等租约到期后重新排队。
+`BROKER_URL` 与线上 worker 一致（生产是 Redis `/1`，见上文）。em-spapi-celery 那边：offer worker 的 `CELERY_OFFER_QUEUES` 要包含 `SpapiSingleItemOfferUpdate_{MP}`，catalog worker 的 `CELERY_CATALOG_QUEUES` 要包含 `SpapiCatalogItemsUpdate_{MP}`。关键词搜索要求本机和 worker 上的 em-spapi-celery 都已有 `spapi_catalog_search`：先更新所有 worker，再更新本机的 em-spapi-celery 和本仓库。本机的 em-spapi-celery 还没有这个任务时，`amz_live_dispatch` 只记一条警告、不派搜索，检查和补抓照常；worker 还没有时，搜索会被领走、丢弃，等租约到期后重新排队。批量检查同理要求 `bulk_offer_check_spapi`：本机还没有时，批量的检查和补抓照旧按实时的派；worker 还没有时，消息会被丢弃，等 30 分钟租约到期后重新排队，所以同样要先更新所有 worker。em-products 要最先更新：旧版本不认识 `bulk` 参数，领批量时会把剩下的实时检查交出来，当成批量的派出去。顺序是 em-products → 所有 worker → 本机（em-spapi-celery 和本仓库，常驻的 `--loop` 进程要重启）→ em-ops；回退时反过来。先确认 worker 已在消费，再把卖场加进 `spapi_marketplaces`；顺序反了，检查会被领走、等租约到期后重新排队。
 
 ### 运行
 
