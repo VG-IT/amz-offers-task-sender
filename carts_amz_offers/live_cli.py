@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Dispatch em-products live offer checks and catalog fetches to the SP-API
-workers (see ``carts_amz_offers.live_dispatch``).
+"""Dispatch em-products live offer checks, catalog fetches and keyword
+searches to the SP-API workers (see ``carts_amz_offers.live_dispatch``).
 
 One cycle per run by default (cron every minute under ``run_with_lock.sh``);
 ``--loop`` keeps running one cycle per ``--interval`` seconds.
@@ -16,6 +16,7 @@ import redis
 from em_celery import get_config
 from em_celery.runtime import setup_cli_logging
 from em_celery.scheduling.send import dispatch_task
+from em_celery.tasks import live_tasks
 from em_celery.tasks.live_tasks import live_offer_check_spapi, spapi_catalog_fill
 from em_celery.tools._sender_common import broker_connection, broker_option, normalize_broker
 from em_tasks.live_offers import build_client
@@ -23,10 +24,12 @@ from em_tasks.live_offers import build_client
 from carts_amz_offers.live_dispatch import (
     CATALOG_TASK,
     OFFER_TASK,
+    SEARCH_TASK,
     DispatchSettings,
     DispatchStats,
     QueueDispatcher,
     dispatch_catalog_fetches,
+    dispatch_catalog_searches,
     dispatch_offer_checks,
     priority_list,
 )
@@ -34,6 +37,10 @@ from carts_amz_offers.live_dispatch import (
 logger = logging.getLogger("carts_amz_offers.live_cli")
 
 TASKS = {OFFER_TASK: live_offer_check_spapi, CATALOG_TASK: spapi_catalog_fill}
+# An em-spapi-celery from before the keyword searches has no such task: the
+# checks and fetches are still dispatched, the searches wait in em-products.
+if hasattr(live_tasks, SEARCH_TASK):
+    TASKS[SEARCH_TASK] = getattr(live_tasks, SEARCH_TASK)
 
 
 def build_dispatcher(broker_url, low_water):
@@ -59,7 +66,7 @@ def build_dispatcher(broker_url, low_water):
     return QueueDispatcher(queue_length, enqueue, low_water)
 
 
-def run_cycle(client, dispatcher, settings, worker, offers=True, catalog=True):
+def run_cycle(client, dispatcher, settings, worker, offers=True, catalog=True, searches=True):
     stats = {}
     if offers:
         stats["offers"] = dispatch_offer_checks(
@@ -69,12 +76,16 @@ def run_cycle(client, dispatcher, settings, worker, offers=True, catalog=True):
         stats["catalog"] = dispatch_catalog_fetches(
             client, dispatcher, settings, worker=worker, stats=DispatchStats()
         ).as_dict()
+    if searches:
+        stats["searches"] = dispatch_catalog_searches(
+            client, dispatcher, settings, worker=worker, stats=DispatchStats()
+        ).as_dict()
     for kind, value in stats.items():
         logger.info("[LiveDispatch] %s %s", kind, value)
     return stats
 
 
-@click.command("Dispatch em-products live offer checks and catalog fetches")
+@click.command("Dispatch em-products live offer checks, catalog fetches and keyword searches")
 @broker_option()
 @click.option(
     "--offers/--no-offers", default=True, show_default=True, help="Dispatch live offer checks."
@@ -82,14 +93,18 @@ def run_cycle(client, dispatcher, settings, worker, offers=True, catalog=True):
 @click.option(
     "--catalog/--no-catalog", default=True, show_default=True, help="Dispatch catalog fetches."
 )
+@click.option(
+    "--searches/--no-searches", default=True, show_default=True, help="Dispatch keyword searches."
+)
 @click.option("--loop", is_flag=True, help="Keep running, one cycle per --interval.")
 @click.option(
     "--interval", type=float, default=60, show_default=True, help="Seconds between cycles."
 )
-def dispatch_live(broker_url, offers=True, catalog=True, loop=False, interval=60):
-    """Claim pending checks / fetches of ``[live_dispatch] spapi_marketplaces``
-    from em-products and enqueue them at priority 0 on
-    SpapiSingleItemOfferUpdate_{MP} / SpapiCatalogItemsUpdate_{MP}."""
+def dispatch_live(broker_url, offers=True, catalog=True, searches=True, loop=False, interval=60):
+    """Claim pending checks / fetches / searches of ``[live_dispatch]
+    spapi_marketplaces`` from em-products and enqueue them on
+    SpapiSingleItemOfferUpdate_{MP} / SpapiCatalogItemsUpdate_{MP}: checks and
+    fetches at priority 0, searches at 1."""
     setup_cli_logging("carts_amz_offers", "amz_live_dispatch.log")
     broker_url = normalize_broker(broker_url)
     config = get_config()
@@ -100,20 +115,32 @@ def dispatch_live(broker_url, offers=True, catalog=True, loop=False, interval=60
             "whose SP-API workers consume the live queues"
         )
     client = build_client(config)
+    if searches and SEARCH_TASK not in TASKS:
+        logger.warning("[LiveDispatch] em-spapi-celery here has no %s, searches skipped", SEARCH_TASK)
+        searches = False
     dispatcher = build_dispatcher(broker_url, settings.low_water)
     worker = "amz-live-dispatch@{}".format(socket.gethostname())
     logger.info(
-        "[LiveDispatch] start marketplaces=%s offers=%s catalog=%s loop=%s",
+        "[LiveDispatch] start marketplaces=%s offers=%s catalog=%s searches=%s loop=%s",
         ",".join(settings.spapi_marketplaces),
         offers,
         catalog,
+        searches,
         loop,
     )
 
     while True:
         started = time.monotonic()
         try:
-            run_cycle(client, dispatcher, settings, worker, offers=offers, catalog=catalog)
+            run_cycle(
+                client,
+                dispatcher,
+                settings,
+                worker,
+                offers=offers,
+                catalog=catalog,
+                searches=searches,
+            )
         except Exception:
             if not loop:
                 raise

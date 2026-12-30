@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 
+import importlib
+import sys
+import types
 from unittest.mock import MagicMock, patch
 
+import em_celery.tasks
 from click.testing import CliRunner
 
 from carts_amz_offers import live_cli as tool
@@ -42,8 +46,10 @@ def _invoke(config, args=()):
          patch.object(tool, "build_client", return_value=client), \
          patch.object(tool, "build_dispatcher", return_value="dispatcher") as mock_dispatcher, \
          patch.object(tool, "dispatch_offer_checks") as offers, \
-         patch.object(tool, "dispatch_catalog_fetches") as catalog:
+         patch.object(tool, "dispatch_catalog_fetches") as catalog, \
+         patch.object(tool, "dispatch_catalog_searches") as searches:
         result = CliRunner().invoke(tool.dispatch_live, ["-b", "redis://broker/1", *args])
+    client.searches = searches
     return result, client, mock_dispatcher, offers, catalog
 
 
@@ -58,6 +64,7 @@ def test_one_cycle_dispatches_offers_and_catalog():
     assert o_settings.spapi_marketplaces == ("DE", "UK")
     assert o_kwargs["worker"].startswith("amz-live-dispatch@")
     catalog.assert_called_once()
+    client.searches.assert_called_once()
 
 
 def test_no_catalog_flag():
@@ -66,6 +73,31 @@ def test_no_catalog_flag():
     assert result.exit_code == 0, result.output
     offers.assert_called_once()
     catalog.assert_not_called()
+
+
+def test_no_searches_flag():
+    config = {"live_dispatch": {"spapi_marketplaces": "de"}}
+    result, client, _, _, catalog = _invoke(config, ["--no-searches"])
+    assert result.exit_code == 0, result.output
+    catalog.assert_called_once()
+    client.searches.assert_not_called()
+
+
+def test_an_em_spapi_celery_without_the_search_task_still_dispatches_the_rest():
+    old = types.ModuleType("em_celery.tasks.live_tasks")
+    old.live_offer_check_spapi = tool.live_offer_check_spapi
+    old.spapi_catalog_fill = tool.spapi_catalog_fill
+    try:
+        with patch.dict(sys.modules, {old.__name__: old}), patch.object(em_celery.tasks, "live_tasks", old):
+            importlib.reload(tool)
+        result, client, _, offers, catalog = _invoke({"live_dispatch": {"spapi_marketplaces": "de"}})
+    finally:
+        importlib.reload(tool)
+
+    assert result.exit_code == 0, result.output
+    offers.assert_called_once()
+    catalog.assert_called_once()
+    client.searches.assert_not_called()
 
 
 def test_empty_marketplaces_is_an_error():

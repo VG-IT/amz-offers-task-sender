@@ -4,6 +4,7 @@ from carts_amz_offers.live_dispatch import (
     DispatchSettings,
     QueueDispatcher,
     dispatch_catalog_fetches,
+    dispatch_catalog_searches,
     dispatch_offer_checks,
     priority_list,
 )
@@ -14,6 +15,7 @@ class FakeClient:
         self.pending = list(pending)
         self.offer_claims = []
         self.catalog_claims = []
+        self.search_claims = []
         self.released = []
 
     def _take(self, marketplaces, limit, provider=None):
@@ -35,6 +37,13 @@ class FakeClient:
     def claim_catalog_fetches(self, marketplaces=None, limit=100, worker=None, lease_seconds=None):
         self.catalog_claims.append((marketplaces, limit, worker, lease_seconds))
         return self._take(marketplaces, limit)
+
+    def claim_catalog_searches(self, marketplaces=None, limit=10, worker=None, lease_seconds=None):
+        self.search_claims.append((marketplaces, limit, worker, lease_seconds))
+        return self._take(marketplaces, limit)
+
+    def submit_catalog_search_results(self, results):
+        self.released.extend(results)
 
     def submit_offer_check_results(self, results):
         self.released.extend(results)
@@ -225,3 +234,33 @@ def test_zero_per_cycle_disables_a_kind():
     )
     assert broker.sent == [] and client.catalog_claims == []
     assert stats.queues["SpapiCatalogItemsUpdate_UK"]["skipped"] == "disabled"
+
+
+def test_keyword_searches_go_to_the_catalog_queue_one_per_message_at_priority_1():
+    client = FakeClient(rows("UK", [1, 2, 3]) + rows("JP", [9]))
+    broker = Broker(lengths={"SpapiCatalogItemsUpdate_JP:1": 3})
+    stats = dispatch_catalog_searches(
+        client,
+        QueueDispatcher(broker.length, broker.enqueue),
+        DispatchSettings(spapi_marketplaces=("UK", "JP")),
+        worker="d1",
+    )
+    assert [(task, key, [r["id"] for r in chunk], expires) for task, key, (_, chunk), expires in broker.sent] == [
+        ("spapi_catalog_search", "SpapiCatalogItemsUpdate_UK:1", [1], 1080),
+        ("spapi_catalog_search", "SpapiCatalogItemsUpdate_UK:1", [2], 1080),
+    ]
+    assert client.search_claims == [(["UK"], 2, "d1", 1800)]
+    assert stats.queues["SpapiCatalogItemsUpdate_JP:1"]["skipped"] == "backlog 3"
+
+
+def test_search_enqueue_failure_releases_it():
+    client = FakeClient(rows("UK", [1]))
+    broker = Broker(fail_queues={"SpapiCatalogItemsUpdate_UK:1"})
+    dispatch_catalog_searches(
+        client,
+        QueueDispatcher(broker.length, broker.enqueue),
+        DispatchSettings(spapi_marketplaces=("UK",)),
+    )
+    assert client.released == [
+        {"id": 1, "outcome": "unknown", "release": True, "error": "enqueue failed: broker down"}
+    ]
